@@ -34,6 +34,32 @@ type messageOptions struct {
 	messageSet, messageFileSet bool
 }
 
+type authorActionOptions struct {
+	requestReview bool
+	planChanges   bool
+}
+
+func (o authorActionOptions) action(submit bool) (string, error) {
+	if o.requestReview && o.planChanges {
+		return "", fmt.Errorf("--request-review and --plan-changes are mutually exclusive")
+	}
+	if (o.requestReview || o.planChanges) && !submit {
+		return "", fmt.Errorf("author status flags on reply require --submit")
+	}
+	if o.requestReview {
+		return "request-review", nil
+	}
+	if o.planChanges {
+		return "plan-changes", nil
+	}
+	return "", nil
+}
+
+func addAuthorActionFlags(command *cobra.Command, options *authorActionOptions) {
+	command.Flags().BoolVar(&options.requestReview, "request-review", false, "After successful publication, request review as the author; requires separate status-action approval")
+	command.Flags().BoolVar(&options.planChanges, "plan-changes", false, "After successful publication, plan changes as the author; requires separate status-action approval")
+}
+
 type commandStatusError struct{}
 
 func (*commandStatusError) Error() string { return "command reported failed checks" }
@@ -322,6 +348,8 @@ func newRevisionGroup(app *appOptions, revision string) *cobra.Command {
 		newRemoveCommentCommand(app, revision),
 		newDoneCommand(app, revision),
 		newSubmitCommand(app, revision),
+		newAuthorActionCommand(app, revision, "request-review"),
+		newAuthorActionCommand(app, revision, "plan-changes"),
 		newVerifyCommand(app, revision),
 		newRateCommand(app, revision),
 		newAIReviewCommand(app, revision),
@@ -392,6 +420,7 @@ func newCommentCommand(app *appOptions, revision string) *cobra.Command {
 func newReplyCommand(app *appOptions, revision string) *cobra.Command {
 	message := messageOptions{}
 	var done, submit bool
+	status := authorActionOptions{}
 	command := &cobra.Command{
 		Use:   "reply COMMENT_ID",
 		Short: "Draft a true reply to an inline comment",
@@ -402,22 +431,34 @@ func newReplyCommand(app *appOptions, revision string) *cobra.Command {
 			"dialog blocks publication; warnings are never overridden. With --done, the parent\n" +
 			"Done state is checked after submission; Conduit's positive state remains ambiguous.\n" +
 			"If this is the parent's first reply, --done requires --submit and publishes in two\n" +
-			"submissions, reply first, because Phabricator drops Done published with a first reply.",
+			"submissions, reply first, because Phabricator drops Done published with a first reply.\n" +
+			"Author status flags require --submit and matching browser/token accounts. The status\n" +
+			"action runs only after the complete workflow succeeds, with separate approval;\n" +
+			"publication and status notifications may be separate. Never blindly retry partial success.",
 		GroupID: "respond",
 		Args:    cobra.ExactArgs(1),
+		PreRunE: func(_ *cobra.Command, _ []string) error {
+			_, err := status.action(submit)
+			return err
+		},
 		RunE: func(command *cobra.Command, args []string) error {
+			action, err := status.action(submit)
+			if err != nil {
+				return err
+			}
 			text, err := readMessage(message, app.stdin)
 			if err != nil {
 				return err
 			}
 			return app.execute(command.Context(), "reply", true, true, func(service *feedbackService) (any, error) {
-				return service.reply(revision, args[0], text, done, submit)
+				return service.replyWithStatus(revision, args[0], text, done, submit, action)
 			})
 		},
 	}
 	addMessageFlags(command, &message)
 	command.Flags().BoolVar(&done, "done", false, "Also mark the parent comment Done after drafting the reply")
 	command.Flags().BoolVar(&submit, "submit", false, "Publish every pending draft you own on this revision, including unrelated drafts; never override warnings")
+	addAuthorActionFlags(command, &status)
 	return command
 }
 
@@ -464,41 +505,81 @@ func newDoneCommand(app *appOptions, revision string) *cobra.Command {
 }
 
 func newSubmitCommand(app *appOptions, revision string) *cobra.Command {
-	command := newContextActionCommand(app, revision, "submit", "Publish every pending draft you own on this revision; never override warnings", false, true, func(service *feedbackService, revision string) (any, error) {
-		result, err := service.submit(revision)
-		if result.Submitted {
-			result.DoneVerificationNote = "No target comment IDs were supplied; target-specific Done state was not verified."
-		}
-		return result, err
-	})
-	command.GroupID = "respond"
+	status := authorActionOptions{}
+	command := &cobra.Command{
+		Use:     "submit",
+		Short:   "Publish every pending draft you own on this revision; never override warnings",
+		GroupID: "respond",
+		Args:    cobra.NoArgs,
+		RunE: func(command *cobra.Command, _ []string) error {
+			action, err := status.action(true)
+			if err != nil {
+				return err
+			}
+			return app.execute(command.Context(), "submit", action != "", true, func(service *feedbackService) (any, error) {
+				result, err := service.submitWithStatus(revision, action)
+				if result.Submitted {
+					result.DoneVerificationNote = "No target comment IDs were supplied; target-specific Done state was not verified."
+				}
+				if err != nil {
+					return result, &mutationResultError{result: result, err: err}
+				}
+				return result, nil
+			})
+		},
+	}
 	command.Long = "Publish every pending draft you own that is eligible on this revision, including\n" +
 		"unrelated drafts created earlier in the browser or by another command. Inspect\n" +
 		"pending drafts and obtain publication approval separately from draft creation.\n" +
 		"Every server dialog, including Empty Comment and Action(s) With No Effect,\n" +
 		"blocks publication. Save or close any active inline editor, re-inspect drafts,\n" +
 		"and approve a retry; never override warnings. Submission acceptance does not\n" +
-		"verify specific Done targets; use done --submit or verify --done COMMENT_ID."
+		"verify specific Done targets; use done --submit or verify --done COMMENT_ID.\n" +
+		"Author status flags require matching browser/token accounts and separate approval.\n" +
+		"Publication runs first, then Conduit changes status; notifications may be separate.\n" +
+		"Any dialog blocks the status action. With no drafts, use the standalone action.\n" +
+		"On partial success, inspect and retry only the unfinished operation."
+	addAuthorActionFlags(command, &status)
+	return command
+}
+
+func newAuthorActionCommand(app *appOptions, revision, action string) *cobra.Command {
+	command := newContextActionCommand(app, revision, action, "Immediately change revision status as its author", true, false, func(service *feedbackService, revision string) (any, error) {
+		return service.changeAuthorStatus(revision, action)
+	})
+	command.GroupID = "respond"
+	command.Long = "Immediately apply " + action + " through Conduit, without publishing pending drafts.\n" +
+		"Obtain approval for this exact status action separately from replies or publication.\n" +
+		"The authenticated user must be the author and the transition must have an effect.\n" +
+		"The resulting status is read back; uncertain outcomes are never automatically retried."
 	return command
 }
 
 func newVerifyCommand(app *appOptions, revision string) *cobra.Command {
 	var replyValues, doneValues []string
+	var expectedStatus string
 	command := &cobra.Command{
 		Use:   "verify",
-		Short: "Verify reply linkage and visible Conduit Done states",
+		Short: "Verify revision status, reply linkage, and visible Conduit Done states",
 		Long: "Check visible reply ids and direct-parent linkage, not independent publication proof.\n" +
 			"Conduit isDone=true represents both published Done and pending undo-Done.\n" +
-			"An observed Done result is a visible-state check, not definitive publication proof.",
+			"An observed Done result is a visible-state check, not definitive publication proof.\n" +
+			"--status checks the revision's modern status value and can be used alone.",
 		GroupID: "respond",
 		Args:    cobra.NoArgs,
+		PreRunE: func(command *cobra.Command, _ []string) error {
+			if command.Flags().Changed("status") && !knownRevisionStatus(expectedStatus) {
+				return fmt.Errorf("unsupported --status value %q", expectedStatus)
+			}
+			return nil
+		},
 		RunE: func(command *cobra.Command, _ []string) error {
 			replies, err := parseReplyExpectations(replyValues)
 			if err != nil {
 				return err
 			}
 			return app.execute(command.Context(), "verify", true, false, func(service *feedbackService) (any, error) {
-				result, err := service.verify(revision, replies, doneValues)
+				result, err := service.verifyWithStatus(revision, replies, doneValues, expectedStatus)
 				if err != nil {
 					return result, err
 				}
@@ -511,6 +592,7 @@ func newVerifyCommand(app *appOptions, revision string) *cobra.Command {
 	}
 	command.Flags().StringArrayVar(&replyValues, "reply", nil, "Expected reply linkage as REPLY_ID:PARENT_ID (repeatable)")
 	command.Flags().StringArrayVar(&doneValues, "done", nil, "Expected Conduit isDone comment ID (repeatable)")
+	command.Flags().StringVar(&expectedStatus, "status", "", "Expected revision status: needs-review, needs-revision, changes-planned, accepted, draft, published, or abandoned")
 	return command
 }
 

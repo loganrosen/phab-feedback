@@ -26,6 +26,16 @@ type conduitEnvelope struct {
 	ErrorInfo string          `json:"error_info"`
 }
 
+type conduitMethodError struct {
+	method string
+	code   string
+	info   string
+}
+
+func (e *conduitMethodError) Error() string {
+	return fmt.Sprintf("the Conduit method %s failed: %s: %s", e.method, e.code, e.info)
+}
+
 type searchPage struct {
 	Data   []map[string]any `json:"data"`
 	Cursor map[string]any   `json:"cursor"`
@@ -65,7 +75,7 @@ func (c *conduitClient) call(method string, params map[string]any, result any) e
 			info = "request rejected"
 		}
 		info = strings.ReplaceAll(info, c.token, "[redacted]")
-		return fmt.Errorf("the Conduit method %s failed: %s: %s", method, *envelope.ErrorCode, info)
+		return &conduitMethodError{method: method, code: *envelope.ErrorCode, info: info}
 	}
 	if len(envelope.Result) == 0 {
 		return fmt.Errorf("the Conduit method %s returned no result", method)
@@ -143,6 +153,8 @@ type webClient struct {
 	homepageLoaded     bool
 	authenticated      bool
 	reviewHelperLinked bool
+	viewerPHID         string
+	viewerError        error
 }
 
 var csrfPatterns = []*regexp.Regexp{
@@ -166,6 +178,10 @@ func (w *webClient) csrf() (string, error) {
 		bytes.Contains(body, []byte(`"user":{"phid":"PHID-USER-`))
 	w.reviewHelperLinked = bytes.Contains(lowerBody, []byte("reviewhelper"))
 	decoded := html.UnescapeString(string(body))
+	w.viewerPHID, w.viewerError = webViewerPHID(string(body))
+	if w.viewerPHID != "" && w.viewerError == nil {
+		w.authenticated = true
+	}
 	for _, pattern := range csrfPatterns {
 		match := pattern.FindStringSubmatch(decoded)
 		if len(match) == 2 {
@@ -183,6 +199,79 @@ func (w *webClient) csrf() (string, error) {
 		message += "; the server may have returned a bot-protection challenge"
 	}
 	return "", errors.New(message)
+}
+
+var (
+	javelinDataTagPattern = regexp.MustCompile(`(?is)<data\b[^>]*>`)
+	javelinKindPattern    = regexp.MustCompile(`\bdata-javelin-init-kind="([^"]*)"`)
+	javelinPayloadPattern = regexp.MustCompile(`\bdata-javelin-init-data="([^"]*)"`)
+)
+
+func webViewerPHID(body string) (string, error) {
+	var viewer string
+	for _, tag := range javelinDataTagPattern.FindAllString(body, -1) {
+		kind := javelinKindPattern.FindStringSubmatch(tag)
+		if len(kind) != 2 || kind[1] != "behaviors" {
+			continue
+		}
+		payload := javelinPayloadPattern.FindStringSubmatch(tag)
+		if len(payload) != 2 {
+			return "", fmt.Errorf("web session has invalid Javelin initialization data")
+		}
+		var behaviors map[string][]json.RawMessage
+		if err := json.Unmarshal([]byte(html.UnescapeString(payload[1])), &behaviors); err != nil {
+			return "", fmt.Errorf("web session has invalid Javelin initialization data")
+		}
+		for _, name := range []string{"aphlict-listen", "durable-column"} {
+			for _, raw := range behaviors[name] {
+				var config struct {
+					Subscriptions   []string `json:"subscriptions"`
+					QuicksandConfig struct {
+						Subscriptions []string `json:"subscriptions"`
+					} `json:"quicksandConfig"`
+				}
+				if err := json.Unmarshal(raw, &config); err != nil {
+					return "", fmt.Errorf("web session has invalid viewer configuration")
+				}
+				subscriptions := config.Subscriptions
+				if name == "durable-column" {
+					subscriptions = config.QuicksandConfig.Subscriptions
+				}
+				if len(subscriptions) == 0 {
+					continue
+				}
+				// StandardPageView appends the authenticated viewer after page objects.
+				phid := subscriptions[len(subscriptions)-1]
+				if !strings.HasPrefix(phid, "PHID-USER-") {
+					return "", fmt.Errorf("web session has no valid viewer PHID")
+				}
+				if viewer != "" && viewer != phid {
+					return "", fmt.Errorf("web session has conflicting viewer PHIDs")
+				}
+				viewer = phid
+			}
+		}
+	}
+	if viewer == "" {
+		return "", fmt.Errorf("web session viewer PHID could not be determined")
+	}
+	return viewer, nil
+}
+
+func (w *webClient) requireViewer(phid string) error {
+	if _, err := w.csrf(); err != nil {
+		return err
+	}
+	if w.viewerError != nil {
+		return fmt.Errorf("%w; use matching identifiable credentials or separately approved standalone operations", w.viewerError)
+	}
+	if !w.authenticated || w.viewerPHID == "" {
+		return fmt.Errorf("web session is not identifiable as logged in; use separately approved standalone operations")
+	}
+	if w.viewerPHID != phid {
+		return fmt.Errorf("browser and Conduit token belong to different users; select matching credentials before combined publication")
+	}
+	return nil
 }
 
 func (w *webClient) sessionAuthenticated() (bool, bool) {

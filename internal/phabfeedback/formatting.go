@@ -60,6 +60,9 @@ func renderText(command string, result any) (string, error) {
 			return "", err
 		}
 		return renderSubmission(value), nil
+	case "request-review", "plan-changes":
+		value, err := typedResult[authorActionResult](result, command)
+		return renderAuthorAction(value), err
 	case "rate-helpful":
 		value, err := typedResult[commentActionResult](result, command)
 		return renderCommentAction(value, "Rated", "helpful"), err
@@ -148,7 +151,28 @@ func renderInlineReply(result inlineReplyResult) string {
 	case result.ReplySubmission != nil:
 		lines = append(lines, renderSubmission(*result.ReplySubmission))
 	}
+	if result.StatusAction != nil {
+		lines = append(lines, renderAuthorAction(*result.StatusAction))
+	}
 	return strings.Join(lines, "\n")
+}
+
+func renderAuthorAction(result authorActionResult) string {
+	message := fmt.Sprintf("Status action %s on D%d: %s.", safe(result.Action), result.RevisionID, safe(result.Outcome))
+	if result.Verified {
+		message = fmt.Sprintf("Changed D%d from %s to %s (%s).",
+			result.RevisionID, safe(result.PriorStatus), safe(result.ObservedStatus), safe(result.Action))
+		message = successStyle.Render(message)
+	} else {
+		message = decisionStyle("unresolved").Render(message)
+		if result.Accepted {
+			message += "\n" + detailStyle.Render("The status transaction was accepted, but the resulting status was not verified.")
+		}
+	}
+	if result.Recovery != "" {
+		message += "\n" + detailStyle.Render("Recovery: "+safe(result.Recovery))
+	}
+	return message
 }
 
 func renderDone(result commentActionResult) string {
@@ -222,6 +246,14 @@ func renderCommentAction(result commentActionResult, verb, outcome string) strin
 }
 
 func renderSubmission(result submissionResult) string {
+	text := renderSubmissionDetails(result)
+	if result.StatusAction != nil {
+		text += "\n" + renderAuthorAction(*result.StatusAction)
+	}
+	return text
+}
+
+func renderSubmissionDetails(result submissionResult) string {
 	if result.Submitted {
 		message := fmt.Sprintf("Submitted every pending draft you own on D%d.", result.RevisionID)
 		if result.DoneVerification != nil || result.DoneVerificationNote != "" {
@@ -627,6 +659,9 @@ func renderVerification(result verificationResult) string {
 		summary = successStyle.Render(fmt.Sprintf(
 			"Verified %d reply links on D%d.", len(result.Replies), result.RevisionID,
 		))
+		if result.RevisionStatus != nil {
+			summary = successStyle.Render(fmt.Sprintf("Verified revision status and %d reply links on D%d.", len(result.Replies), result.RevisionID))
+		}
 	case "observed":
 		summary = decisionStyle("unknown").Render(fmt.Sprintf(
 			"Observed %d reply links and %d ambiguous Conduit Done indicators on D%d.",
@@ -644,9 +679,16 @@ func renderVerification(result verificationResult) string {
 				failed++
 			}
 		}
+		if result.RevisionStatus != nil && !result.RevisionStatus.Matches {
+			failed++
+		}
 		summary = decisionStyle("unresolved").Render(fmt.Sprintf("%d verification checks failed on D%d.", failed, result.RevisionID))
 	}
 	lines := []string{summary}
+	if result.RevisionStatus != nil {
+		lines = append(lines, detailStyle.Render(fmt.Sprintf("Revision status: expected %s, observed %s.",
+			safe(result.RevisionStatus.Expected), safe(result.RevisionStatus.Observed))))
+	}
 	for _, limitation := range result.Limitations {
 		lines = append(lines, detailStyle.Render("Limitation: "+limitation))
 	}

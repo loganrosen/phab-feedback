@@ -384,12 +384,19 @@ func parseReplyExpectations(values []string) ([]replyExpectation, error) {
 }
 
 func (s *feedbackService) verify(revision string, replies []replyExpectation, doneTargets []string) (verificationResult, error) {
+	return s.verifyWithStatus(revision, replies, doneTargets, "")
+}
+
+func (s *feedbackService) verifyWithStatus(revision string, replies []replyExpectation, doneTargets []string, expectedStatus string) (verificationResult, error) {
 	revisionID, err := revisionNumber(revision)
 	if err != nil {
 		return verificationResult{}, err
 	}
-	if len(replies) == 0 && len(doneTargets) == 0 {
-		return verificationResult{}, fmt.Errorf("provide at least one --reply or --done expectation")
+	if len(replies) == 0 && len(doneTargets) == 0 && expectedStatus == "" {
+		return verificationResult{}, fmt.Errorf("provide at least one --reply, --done, or --status expectation")
+	}
+	if expectedStatus != "" && !knownRevisionStatus(expectedStatus) {
+		return verificationResult{}, fmt.Errorf("unsupported --status value %q", expectedStatus)
 	}
 	doneIDs := make([]int, 0, len(doneTargets))
 	for _, value := range doneTargets {
@@ -398,6 +405,27 @@ func (s *feedbackService) verify(revision string, replies []replyExpectation, do
 			return verificationResult{}, err
 		}
 		doneIDs = append(doneIDs, identifier)
+	}
+	result := verificationResult{
+		RevisionID: revisionID, Action: "verify", Status: "verified", ChecksPassed: true,
+		Replies: make([]replyVerification, 0, len(replies)),
+		Done:    make([]doneVerification, 0, len(doneIDs)),
+	}
+	if expectedStatus != "" {
+		state, err := s.revisionStatusState(revisionID)
+		if err != nil {
+			return verificationResult{}, err
+		}
+		result.RevisionStatus = &statusVerification{
+			Expected: expectedStatus, Observed: state.Status, Matches: state.Status == expectedStatus,
+		}
+		result.ChecksPassed = result.RevisionStatus.Matches
+		if !result.ChecksPassed {
+			result.Status = "failed"
+		}
+	}
+	if len(replies) == 0 && len(doneIDs) == 0 {
+		return result, nil
 	}
 	transactions, err := s.revisionTransactions(revision)
 	if err != nil {
@@ -418,11 +446,6 @@ func (s *feedbackService) verify(revision string, replies []replyExpectation, do
 		if phid := stringValue(comment["phid"]); phid != "" {
 			phidToID[phid] = identifier
 		}
-	}
-	result := verificationResult{
-		RevisionID: revisionID, Action: "verify", Status: "verified", ChecksPassed: true,
-		Replies: make([]replyVerification, 0, len(replies)),
-		Done:    make([]doneVerification, 0, len(doneIDs)),
 	}
 	for _, expectation := range replies {
 		transaction := byID[expectation.ReplyID]
