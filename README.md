@@ -110,6 +110,8 @@ Credential requirements vary by command:
 | `reply`, `remove-comment`, `done`, `batch` mutations | Required | Required |
 | `batch --dry-run` | Required | No |
 | `submit` | No | Required |
+| `request-review`, `plan-changes` | Required | No |
+| `submit` with an author status flag | Required | Required |
 | `verify` | Required | No |
 | `rate` (Mozilla only) | Required | Required |
 | `ai-review` (Mozilla only) | No | Required |
@@ -181,6 +183,15 @@ phab-feedback D123 done 456 457 --submit
 
 # Publish all pending replies and Done changes in a separate action.
 phab-feedback D123 submit
+
+# Hand the revision back to reviewers without publishing drafts.
+phab-feedback D123 request-review
+
+# Remove the revision from review queues while preparing changes.
+phab-feedback D123 plan-changes
+
+# Publish approved drafts, then request review as the author.
+phab-feedback D123 submit --request-review
 
 # Verify visible reply linkage and Conduit's Done indicator.
 phab-feedback D123 verify --reply 901:456 --done 456 --done 457
@@ -325,6 +336,78 @@ the result-level `done_state_ambiguous` flag: upstream Conduit represents both
 published `DONE` and a pending `UNDRAFT` transition as `isDone: true`, so it
 cannot prove that no pending undo-Done draft exists. Text output prints the
 same limitation.
+
+### Author status actions
+
+`request-review` moves a revision to `needs-review`; `plan-changes` moves it to
+`changes-planned`. Both take effect immediately through Conduit and require
+separate approval for the exact action. They do not publish pending inline
+drafts. Only the revision's author may use them, including on Draft revisions.
+Reviewer decisions such as Accept, Request Changes, and Resign are not supported.
+
+The CLI checks the author and current status before acting, rejects no-ops and
+closed or unrecognized states, and reads back the result after an accepted
+transaction. Supported transitions are:
+
+| Action | Allowed starting statuses |
+| --- | --- |
+| `request-review` | `needs-revision`, `changes-planned`, `accepted`, `draft` |
+| `plan-changes` | `needs-review`, `needs-revision`, `accepted`, `draft` |
+
+When publishing feedback, either action can be requested with a mutually
+exclusive flag on `submit` or `reply --submit`:
+
+```bash
+phab-feedback D123 reply 456 --message-file reply.txt --submit --request-review
+phab-feedback D123 reply 456 --message-file reply.txt --done --submit --request-review
+phab-feedback D123 submit --plan-changes
+phab-feedback D123 verify --status needs-review --format json
+```
+
+Combined commands require approval for every requested mutation and matching
+Conduit-token and browser accounts. The CLI identifies the browser user from
+Phabricator's page initialization metadata; if that identity is missing,
+invalid, or mismatched, the command fails before drafting or publishing.
+Some hosts omit this metadata, for example when both notification-server
+initialization and the Conpherence column are disabled. Combined status flags
+are unavailable on those hosts; standalone status actions remain available.
+Select matching credentials or use separately approved standalone operations.
+Plain `submit` remains cookie-only.
+
+Publication happens first through the existing warning-safe web endpoint.
+The status transaction runs only after the complete workflow succeeds,
+including both submissions and the Done check when a first reply needs them.
+Any publication dialog, failed Done action, or failed Done check prevents the
+status transaction. With no drafts to publish, use a standalone status action;
+an Empty Comment dialog is not bypassed. Publication and status changes can
+send separate notifications.
+
+Before changing status, the CLI rechecks that the revision's author and status
+still match preflight. A concurrent change blocks the status step rather than
+silently applying it to a different state; the server remains authoritative in
+the remaining read-to-edit race window.
+
+Combined results add `status_action`, containing `prior_status`,
+`expected_status`, `observed_status` when available, `attempted`, `accepted`,
+`verified`, `outcome`, and optional `outcome_unknown` and `recovery`.
+Standalone actions return the same status result directly. Outcomes distinguish
+`blocked`, `not-attempted`, `rejected`, `unknown`, `accepted-unverified`, and
+`verified`. A lost or malformed edit response remains `unknown` even if a
+subsequent read observes the target status. `observed_status` is the last
+read-only observation, not proof that this command caused it.
+
+If publication succeeds but the status step fails, the command exits nonzero
+while preserving publication results. For `accepted-unverified` or `unknown`,
+run `verify --status` first and inspect the revision before considering another
+mutation. If the expected status is already visible, do not repeat the action.
+Otherwise, obtain fresh approval for only the unfinished standalone action; do not rerun the combined
+reply/Done/publication command. Status mutations are never automatically retried.
+
+`verify --status` checks a modern status value and can be used alone or alongside
+reply/Done expectations. It reports `revision_status.expected`, `.observed`,
+and `.matches`; a mismatch exits nonzero. Status-only verification does not
+fetch comments or a diff. The existing ambiguous Done-state limitation remains
+unchanged in mixed verification.
 
 ### Batch action manifests
 

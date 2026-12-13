@@ -73,6 +73,14 @@ func TestEmbeddedSkillSourcesAndSafeguards(t *testing.T) {
 		`outcome: "blocked"`, `outcome: "not-attempted"`, "`recovery`",
 		"does not\nindependently prove reply publication",
 		"done-or-pending-undo",
+		"offer\nRequest Review",
+		"status_action",
+		"matching browser and Conduit-token accounts",
+		"Never blindly\nrerun a combined",
+		"verify --status needs-review",
+		"run `verify --status` before considering",
+		"If the expected status is visible, do not repeat the action",
+		"Combined status flags are unavailable there",
 	} {
 		if !strings.Contains(workflowGuide, required) {
 			t.Errorf("workflow guide missing safeguard %q", required)

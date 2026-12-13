@@ -53,6 +53,8 @@ approval. Prefer message files or stdin:
 - Treat `comment` as an immediate top-level post.
 - Treat `remove-comment` as an immediate removal after type validation.
 - Treat `reply` and `done` as draft creation.
+- Treat `request-review` and `plan-changes` as immediate author status
+  mutations, separate from replies, Done, and publication approval.
 - Run `D123 submit` only after separate approval to publish all pending drafts.
 - Before any submission, warn that Phabricator publishes every eligible pending
   inline draft owned by the current user on that revision, including unrelated
@@ -74,10 +76,76 @@ approval. Prefer message files or stdin:
   all pending drafts were both explicitly approved.
 - Use `remove-comment` only for an accidental top-level comment.
 
-Never combine reply, Done, removal, or submission actions implicitly.
+Never combine reply, Done, removal, submission, or status actions implicitly.
 If a `done` command is interrupted, inspect the comment and rerun `done` before
 any later submission; the upstream toggle may have left a pending undo-Done
 draft without returning a result.
+
+## Hand the revision back to reviewers
+
+After addressing feedback on an authored revision in Needs Revision, offer
+Request Review to return it to reviewers. Do not perform it merely because the
+user approved replies or publication: obtain approval for the exact revision
+and status action. Plan Changes removes a revision from review queues while
+the author prepares changes and also requires separate approval.
+
+Use standalone actions when publication is not requested:
+
+```bash
+"${PHAB_FEEDBACK[@]}" D123 request-review --format json
+"${PHAB_FEEDBACK[@]}" D123 plan-changes --format json
+```
+
+These actions take effect immediately through Conduit and do not publish any
+pending inline drafts. Only the author may use them. Request Review is allowed
+from Needs Revision, Changes Planned, Accepted, or Draft; Plan Changes is
+allowed from Needs Review, Needs Revision, Accepted, or Draft. No-op, closed,
+unknown, and non-author transitions fail before mutation. Reviewer decisions
+are out of scope.
+
+With approval for publication and the status action, use either mutually
+exclusive flag on `submit` or `reply --submit`:
+
+```bash
+"${PHAB_FEEDBACK[@]}" D123 submit --request-review --format json
+"${PHAB_FEEDBACK[@]}" D123 reply 456 --message-file reply.txt \
+  --submit --request-review --format json
+```
+
+Combined commands require matching browser and Conduit-token accounts; an
+unidentifiable or mismatched browser viewer blocks the command before drafting
+or publishing. Plain `submit` still needs only a browser session.
+Hosts without notification-server and Conpherence initialization may omit
+viewer metadata entirely. Combined status flags are unavailable there; use
+separately approved standalone status actions instead.
+Publication runs first and remains revision-wide for the browser user. The
+status change runs afterward through Conduit, so notifications may be separate.
+The author and status are rechecked immediately before that transaction.
+
+Every publication dialog or failed reply/Done stage blocks the status change.
+For first-reply Done, both submissions and the Done check must succeed first;
+approval must cover reply, Done, both submissions, and the status action.
+If there are no drafts to publish, use the standalone action rather than
+overriding an Empty Comment dialog. Status flags are not supported on
+`done` or `batch`; inspect their results before requesting a standalone action.
+
+Inspect `status_action` in combined results (or the standalone result), not
+just the publication flag. `verified` means the edit was accepted and the
+expected status was observed. `accepted-unverified` means the edit was accepted
+but the resulting status was not confirmed. `unknown` remains uncertain even
+when a read observes the target status; it does not prove this transaction
+caused the change. `blocked`, `rejected`, and `not-attempted` are not success.
+
+For `accepted-unverified` or `unknown`, run `verify --status` before considering
+another mutation. If the expected status is visible, do not repeat the action.
+After partial success, inspect the revision and pending drafts, then obtain
+fresh approval for only the unfinished standalone operation. Never blindly
+rerun a combined reply/Done/publication command: earlier stages may already
+have taken effect. The CLI never automatically retries a status mutation.
+
+Use `D123 verify --status needs-review --format json` to observe the handoff
+status, alone or combined with reply/Done expectations. A status mismatch exits
+nonzero and reports expected and observed values under `revision_status`.
 
 ## Batch approved actions
 

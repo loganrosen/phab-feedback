@@ -220,6 +220,21 @@ type submissionResult struct {
 	Recovery             string              `json:"recovery,omitempty"`
 	DoneVerification     *verificationResult `json:"done_verification,omitempty"`
 	DoneVerificationNote string              `json:"done_verification_note,omitempty"`
+	StatusAction         *authorActionResult `json:"status_action,omitempty"`
+}
+
+type authorActionResult struct {
+	RevisionID     int    `json:"revision_id"`
+	Action         string `json:"action"`
+	PriorStatus    string `json:"prior_status,omitempty"`
+	ExpectedStatus string `json:"expected_status"`
+	ObservedStatus string `json:"observed_status,omitempty"`
+	Outcome        string `json:"outcome"`
+	Attempted      bool   `json:"attempted"`
+	Accepted       bool   `json:"accepted"`
+	Verified       bool   `json:"verified"`
+	OutcomeUnknown bool   `json:"outcome_unknown,omitempty"`
+	Recovery       string `json:"recovery,omitempty"`
 }
 
 const (
@@ -231,19 +246,20 @@ const (
 )
 
 type inlineReplyResult struct {
-	RevisionID        int               `json:"revision_id"`
-	Action            string            `json:"action"`
-	ParentCommentID   int               `json:"parent_comment_id"`
-	ParentCommentPHID any               `json:"parent_comment_phid"`
-	DraftCommentID    int               `json:"draft_comment_id"`
-	CreatedReplyID    int               `json:"created_reply_id"`
-	Saved             bool              `json:"saved"`
-	Draft             bool              `json:"draft"`
-	Published         bool              `json:"published"`
-	FinalDone         *bool             `json:"final_done,omitempty"`
-	Done              *commentAction    `json:"done,omitempty"`
-	ReplySubmission   *submissionResult `json:"reply_submission,omitempty"`
-	Submission        *submissionResult `json:"submission,omitempty"`
+	RevisionID        int                 `json:"revision_id"`
+	Action            string              `json:"action"`
+	ParentCommentID   int                 `json:"parent_comment_id"`
+	ParentCommentPHID any                 `json:"parent_comment_phid"`
+	DraftCommentID    int                 `json:"draft_comment_id"`
+	CreatedReplyID    int                 `json:"created_reply_id"`
+	Saved             bool                `json:"saved"`
+	Draft             bool                `json:"draft"`
+	Published         bool                `json:"published"`
+	FinalDone         *bool               `json:"final_done,omitempty"`
+	Done              *commentAction      `json:"done,omitempty"`
+	ReplySubmission   *submissionResult   `json:"reply_submission,omitempty"`
+	Submission        *submissionResult   `json:"submission,omitempty"`
+	StatusAction      *authorActionResult `json:"status_action,omitempty"`
 }
 
 type removedCommentResult struct {
@@ -375,4 +391,11 @@ type verificationResult struct {
 	Done               []doneVerification  `json:"done"`
 	DoneStateAmbiguous bool                `json:"done_state_ambiguous,omitempty"`
 	Limitations        []string            `json:"limitations,omitempty"`
+	RevisionStatus     *statusVerification `json:"revision_status,omitempty"`
+}
+
+type statusVerification struct {
+	Expected string `json:"expected"`
+	Observed string `json:"observed"`
+	Matches  bool   `json:"matches"`
 }
